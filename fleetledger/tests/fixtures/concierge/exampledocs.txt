@@ -1,0 +1,5 @@
+> Example Docs: sign in from another device.
+> Open https://auth.example.com/device and enter code: ABCD-1234
+~ 0.5
+> Signed in as docs@example.com
+! 0

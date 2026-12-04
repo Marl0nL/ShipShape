@@ -265,7 +265,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = _add(sub, "login", "sign Ships in to a service through the concierge",
              "Sign Ships in to a service. FleetLedger runs the tool's own sign-in on the\n"
              "Ship, shows you the link, types the code you paste, and checks the account\n"
-             f"against the Ship's tags. Services: {services}.\n\n"
+             f"against the Ship's tags. Services: {services}; also a loaded toolkit's\n"
+             "sign-in, on Ships its only_tags allow (all is FleetLedger's own only).\n\n"
              "  ship-fleet login ship-01 claude\n  ship-fleet login --tag work all\n"
              "  ship-fleet login ship-01 github --scopes workflow")
     p.add_argument("args", nargs="+", metavar="[SHIP ...] SERVICE")

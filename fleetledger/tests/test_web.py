@@ -26,7 +26,7 @@ from fleetledger.web.flows import Concierge, WebFlow, WebPrompter
 from fleetledger.web.security import Gate
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
-from test_cli import CLAUDE_CODE, EXAMPLES, RUNNING, VERSION, FakeShip, ShipSSH, result
+from test_cli import CLAUDE_CODE, EXAMPLES, RUNNING, FakeShip, ShipSSH, result
 
 from fleetledger import cli, ops, status
 
@@ -53,7 +53,7 @@ class NetShip(FakeShip):
     def __call__(self, ship, command):
         if command[:4] == ["sudo", "-n", "/usr/local/bin/ship-ctl", "version"]:
             self.calls.append((ship.name, command))
-            doc = copy.deepcopy(VERSION)
+            doc = self.version()
             if self.net_contract:
                 doc["data"]["contracts"]["net-summary"] = 1
             return 0, json.dumps(doc), ""
@@ -1368,6 +1368,39 @@ def test_device_code_sign_in(web):
     wait_for(lambda: flow.done)
     assert flow.outcome in ("ok", "wrong-account")
     assert flow.device_code is None
+
+
+def test_a_toolkits_sign_in_from_the_browser(web):
+    """The Sign-ins page offers a loaded toolkit's sign-in and runs it as FleetLedger's
+    own; an id no loaded toolkit has, and a Ship its only_tags leave out, are refused."""
+    from test_cli import EXAMPLEKIT
+
+    web.sign_in()
+    assert '<option value="exampledocs">' not in web.client.get("/signin").text
+    web.post("/signin", {"ship": "ship-01", "service": "exampledocs"})
+    assert web.concierge.flows() == []
+    assert "Unknown sign-in service: exampledocs" in web.client.get("/signin").text
+    with web.store.edit() as ed:
+        ed.set_toolkit("examplekit", {"path": str(EXAMPLEKIT)})
+    web.fixture["path"] = FIX / "exampledocs.txt"
+    web.ship.signin_checks["exampledocs"] = {
+        "exampledocs": {"state": "ok", "account": "docs@example.com"}}
+    assert '<option value="exampledocs">' in web.client.get("/signin").text
+    web.post("/signin", {"ship": "ship-01", "service": "exampledocs"})
+    flow = flow_of(web)
+    assert (flow.provider, flow.label, flow.mode) == ("exampledocs", "Example Docs",
+                                                      "device-code")
+    wait_for(lambda: flow.done)
+    assert flow.outcome == "ok", flow.detail
+    assert web.argvs[-1][-1] == ("sudo -n -iu agent -- bash -c "
+                                 "'example-cli auth login --no-browser --store file'")
+    web.post("/signin", {"ship": "ship-01", "service": "exampledocs-extra"})
+    assert len(web.concierge.flows()) == 1
+    with web.store.edit() as ed:
+        ed.set_toolkit("examplekit", {"path": str(EXAMPLEKIT), "only_tags": ["docs"]})
+    web.post("/signin", {"ship": "ship-01", "service": "exampledocs"})
+    assert len(web.concierge.flows()) == 1
+    assert "ship-01 cannot sign in to Example Docs" in web.client.get("/signin").text
 
 
 def test_codes_are_refused_unless_a_paste_back_flow_waits(web):

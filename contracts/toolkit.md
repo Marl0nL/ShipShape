@@ -97,6 +97,13 @@ UI say so, and the catalogue and other toolkits work as before.
   sign-ins. A loaded toolkit's sign-ins join the catalogue's sign-in registry, so a
   later toolkit's `needs` may name them; an id or status key already known stops the
   toolkit loading.
+- `ship-fleet login SHIP ID`, `ship-fleet logout SHIP ID` and the web UI's Sign-ins
+  page run a loaded toolkit's sign-in as they run FleetLedger's own: its `run` in the
+  Ship's terminal, the Ship's own check afterwards (`ship-ctl signin check`, so the
+  Ship must have the toolkit), its `logout`. Only on a Ship the toolkit's `only_tags`
+  allow: a Ship named that it leaves out is refused, one reached by `--tag` is
+  skipped. `all` stays FleetLedger's own sign-ins. A toolkit that does not load lends
+  no sign-in: its ids are unknown until it loads again.
 
 ## On a Ship
 

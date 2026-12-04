@@ -17,7 +17,11 @@ ship-fleet signins --tag work --clear-account gcloud
 ship-fleet login ship-01 all        # claude, then gcloud (+ ADC), then github
 ship-fleet login ship-01 claude     # or one service
 ship-fleet login --tag work claude  # every work Ship, one after the other
+ship-fleet login ship-01 exampledocs  # a sign-in of one of your toolkits
 ```
+
+A toolkit's sign-ins (its `signins/` files, [toolkit.md](../../contracts/toolkit.md))
+work the same way, on the Ships the toolkit may go to; `all` is FleetLedger's own.
 
 Or in the browser: `ship-fleet ui`, then **Sign in** on a Ship's page, in
 Needs attention, or for a whole tag on the Sign-ins page

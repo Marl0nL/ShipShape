@@ -52,10 +52,20 @@ class FakeShip:
         self.inputs = []
         self.overlay = {}  # ship name -> overlay doc (ship-ctl overlay)
         self.overlay_fails = False
+        # sign-in id -> its auth entries, for `ship-ctl signin check` (none: tooling too
+        # old to have it, so FleetLedger runs a sign-in file's [[check]] itself)
+        self.signin_checks = {}
 
     def status(self, ship):
         doc = copy.deepcopy(self.status_override.get(ship.name, RUNNING))
         doc["ship"].update(name=ship.name, id=ship.id, tags=list(ship.tags or ()))
+        return doc
+
+    def version(self):
+        """`ship-ctl version`: with `signin check` once a test gives it answers."""
+        doc = copy.deepcopy(VERSION)
+        if self.signin_checks:
+            doc["data"]["contracts"]["signin"] = 1
         return doc
 
     def __call__(self, ship, command):
@@ -69,7 +79,10 @@ class FakeShip:
         if command[:3] == ["sudo", "-n", "/usr/local/bin/ship-ctl"]:
             verb = command[3]
             if verb == "version":
-                return 0, json.dumps(VERSION), ""
+                return 0, json.dumps(self.version()), ""
+            if command[3:5] == ["signin", "check"] and command[5] in self.signin_checks:
+                data = {"signin": command[5], "auth": self.signin_checks[command[5]]}
+                return 0, json.dumps(result("signin", data=data)), ""
             if verb == "status":
                 return 0, json.dumps(self.status(ship)), ""
             if verb == "logs":
@@ -241,7 +254,7 @@ def env(store, fake_repo, monkeypatch, tmp_path):
 
     env = Env()
     env.app, env.store, env.ship, env.driver = app, store, ship_side, fake_driver
-    env.argvs = []
+    env.argvs, env.fixture = [], fixture
 
     def run(*argv):
         out.seek(0), out.truncate(), err.seek(0), err.truncate()
@@ -779,6 +792,83 @@ def test_login_arguments(env):
         env.run("login", "ship-01", "--tag", "work", "claude")
     code, _, err = env.run("login", "ship-01", "agy")
     assert code == 2 and "Unknown sign-in service" in err
+
+
+EXAMPLEKIT = HERE / "fixtures" / "toolkits" / "examplekit"
+
+
+def with_examplekit(env, path=EXAMPLEKIT, **entry):
+    """ships.toml names the example toolkit; the Ship can check its sign-in."""
+    with env.store.edit() as ed:
+        ed.set_toolkit("examplekit", {"path": str(path), **entry})
+    env.fixture["name"] = "exampledocs.txt"
+    env.ship.signin_checks["exampledocs"] = {
+        "exampledocs": {"state": "ok", "account": "docs@example.com"}}
+
+
+def test_login_runs_a_toolkits_sign_in(env):
+    """A loaded toolkit's sign-in file is driven as FleetLedger's own: its command in
+    the Ship's terminal, the Ship's check, the core agents told; then signed out."""
+    with_examplekit(env)
+    code, out, err = env.run("login", "ship-01", "exampledocs")
+    assert code == 0, err
+    assert out.splitlines()[0] == "ship-01 exampledocs: signed in (exampledocs docs@example.com)."
+    assert env.argvs[0][-1] == ("sudo -n -iu agent -- bash -c "
+                                "'example-cli auth login --no-browser --store file'")
+    ctl = [c[3:6] for _, c in env.ship.calls if c[:3] == ["sudo", "-n", "/usr/local/bin/ship-ctl"]]
+    assert ["signin", "check", "exampledocs"] in ctl and ["notify-signin", "exampledocs"] in [
+        c[:2] for c in ctl]
+    code, out, err = env.run("logout", "ship-01", "exampledocs", "--yes")
+    assert code == 0, err
+    assert out.strip() == "ship-01: signed out of Example Docs."
+    assert env.ship.calls[-1][1][-1] == "example-cli auth logout"  # as agent (as_agent)
+
+
+def test_login_refuses_a_sign_in_no_loaded_toolkit_has(env):
+    code, _, err = env.run("login", "ship-01", "exampledocs")  # no toolkit in ships.toml
+    assert code == 2 and "Unknown sign-in service: exampledocs" in err
+    with_examplekit(env)
+    code, _, err = env.run("login", "ship-01", "exampledocs-extra")
+    assert code == 2 and "Unknown sign-in service: exampledocs-extra" in err
+    assert "exampledocs, " in err  # the toolkit's own is listed as known
+    code, _, err = env.run("logout", "ship-01", "nosuchdocs", "--yes")
+    assert code == 2 and "Unknown sign-in service" in err
+    assert env.argvs == []
+
+
+def test_a_toolkit_whose_sign_in_clashes_does_not_load_and_lends_no_sign_in(env, tmp_path):
+    """A toolkit sign-in named like one of FleetLedger's own stops the toolkit loading
+    (contracts/toolkit.md): its sign-ins are unknown, and the name stays FleetLedger's."""
+    import shutil
+
+    kit = tmp_path / "examplekit"
+    shutil.copytree(EXAMPLEKIT, kit)
+    clash = (kit / "signins" / "exampledocs.toml").read_text().replace(
+        'id = "exampledocs"', 'id = "claude"')
+    (kit / "signins" / "claude.toml").write_text(clash.replace(
+        "example-cli auth login", "example-cli auth login --as-claude"))
+    with_examplekit(env, kit)
+    code, _, err = env.run("login", "ship-01", "exampledocs")
+    assert code == 2 and "Unknown sign-in service: exampledocs" in err
+    assert "examplekit did not load" in err and "ship-fleet toolkit check examplekit" in err
+    assert env.argvs == []
+    env.fixture["name"] = "claude.txt"
+    env.ship.signin_checks.clear()  # FleetLedger's own check of claude, as in test_login
+    code, out, err = env.run("login", "ship-01", "claude")
+    assert code == 0, err
+    assert env.argvs[0][-1] == "sudo -n -iu agent -- bash -c 'claude auth login'"
+
+
+def test_a_toolkit_sign_in_runs_only_where_its_toolkit_may_go(env):
+    with_examplekit(env, only_tags=["docs"])
+    code, _, err = env.run("login", "ship-01", "exampledocs")
+    assert code == 1 and "ship-01 cannot sign in to Example Docs" in err
+    assert "only for Ships tagged docs" in err
+    code, out, err = env.run("login", "--tag", "work", "exampledocs")
+    assert code == 0, err  # by tag: skipped where the toolkit may not go
+    assert env.argvs == []
+    code, out, err = env.run("login", "ship-01", "all")  # all: FleetLedger's own only
+    assert all("example-cli" not in argv[-1] for argv in env.argvs)
 
 
 def test_a_sign_in_turned_off_is_signed_out_and_never_offered(env):
