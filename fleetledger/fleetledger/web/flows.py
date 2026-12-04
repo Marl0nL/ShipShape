@@ -36,7 +36,7 @@ from typing import Any
 import pexpect
 
 from fleetledger import concierge
-from fleetledger.concierge import engine, providers
+from fleetledger.concierge import engine
 from fleetledger.concierge.providers import Provider
 from fleetledger.errors import FleetError
 
@@ -339,13 +339,13 @@ class Concierge:
         app: Any,  # cli.App
         *,
         on_finished: Callable[[str], None] | None = None,
-        provider_loader: Callable[[str], list[Provider]] = providers.resolve,
+        provider_loader: Callable[[str], list[Provider]] | None = None,
         flow_options: dict[str, Any] | None = None,
     ) -> None:
         self.app = app
         self.flow_options = flow_options  # engine.Flow options (tests shorten timeouts)
         self.on_finished = on_finished or (lambda ship: None)
-        self.provider_loader = provider_loader
+        self.provider_loader = provider_loader  # None: FleetLedger's and toolkits' flows
         self._lock = threading.Lock()
         self._flows: dict[str, WebFlow] = {}
         self._order: list[str] = []
@@ -384,24 +384,35 @@ class Concierge:
         Returns the batch id. A Ship and provider with a flow still open is not
         queued twice.
         """
-        from fleetledger import signins
+        from fleetledger import signinflows, signins
 
-        chosen = self.provider_loader(service)
-        batch_id = secrets.token_hex(6)
-        queued: list[tuple[WebFlow, Provider]] = []
         try:
             inventory = self.app.store_factory().load()
         except FleetError:
             inventory = None
+        flows = None
+        if self.provider_loader is None:
+            flows = signinflows.Flows.load(self.app.repo_factory, inventory)
+            chosen = flows.resolve(service)
+        else:
+            chosen = self.provider_loader(service)
+        batch_id = secrets.token_hex(6)
+        queued: list[tuple[WebFlow, Provider]] = []
         skipped = 0
+        refused: list[str] = []  # why a Ship may not run a toolkit's flow
         with self._lock:
             busy = {(f.ship, f.provider) for f in self._flows.values() if not f.done}
             for ship in ships:
                 for provider in chosen:
                     if (ship, provider.id) in busy:
                         continue
-                    if (inventory is not None and inventory.has_ship(ship)
-                            and not signins.provider_on(inventory.ship(ship), provider.id)):
+                    known = inventory is not None and inventory.has_ship(ship)
+                    why = (flows.why_not(provider, inventory, inventory.ship(ship))
+                           if known and flows is not None else None)
+                    if why is not None:
+                        refused.append(f"{ship} cannot sign in to {provider.label}: {why}.")
+                        continue
+                    if known and not signins.provider_on(inventory.ship(ship), provider.id):
                         skipped += 1  # off on this Ship: no sign-in flow
                         continue
                     flow = WebFlow(
@@ -417,6 +428,8 @@ class Concierge:
                     queued.append((flow, provider))
             self._trim()
         if not queued:
+            if refused:
+                raise FleetError(" ".join(refused[:3]))
             raise FleetError("Those Ships do not use that sign-in." if skipped else
                              "Those sign-ins are already under way.")
         threading.Thread(

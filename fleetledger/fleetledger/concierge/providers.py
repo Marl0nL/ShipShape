@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 import shlex
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -64,6 +64,7 @@ class Provider:
     scopes_refresh: str | None = None
     scopes_remove: str | None = None
     one_time_code: bool = False  # answer = "one-time-code": the pasted answer is shown
+    toolkit: str | None = None  # the toolkit whose sign-in file it is (None: FleetLedger's)
 
     @property
     def services(self) -> list[str]:
@@ -162,15 +163,26 @@ def parse(path: Path) -> Provider:
     )
 
 
-def load_all(folder: Path = PROVIDERS_DIR) -> dict[str, Provider]:
-    return {p.stem: parse(p) for p in sorted(folder.glob("*.toml"))}
+def load_all(folder: Path = PROVIDERS_DIR, toolkits: Iterable = ()) -> dict[str, Provider]:
+    """Every flow: the folder's sign-in files, then each loaded toolkit's (toolkits.py
+    has checked them, and that no id is FleetLedger's own or another toolkit's)."""
+    known = {p.stem: parse(p) for p in sorted(folder.glob("*.toml"))}
+    for kit in toolkits:
+        for path in sorted((kit.root / "signins").glob("*.toml")):
+            if path.stem in known:
+                raise ConfigError(f"toolkit {kit.id}: sign-in {path.stem} is already known.")
+            known[path.stem] = replace(parse(path), toolkit=kit.id)
+    return known
 
 
-def resolve(names: list[str] | str, folder: Path = PROVIDERS_DIR) -> list[Provider]:
-    """Providers for service names; "all" means claude, gcloud (with ADC), github."""
+def resolve(names: list[str] | str, folder: Path = PROVIDERS_DIR,
+            known: Mapping[str, Provider] | None = None) -> list[Provider]:
+    """Providers for service names; "all" means FleetLedger's own sign-ins (claude,
+    gcloud with ADC, github), never a toolkit's. known: the flows to pick from
+    (default: the folder's)."""
     if isinstance(names, str):
         names = [names]
-    known = load_all(folder)
+    known = load_all(folder) if known is None else known
     wanted = list(ALL) if names == ["all"] else names
     unknown = [n for n in wanted if n not in known]
     if unknown:

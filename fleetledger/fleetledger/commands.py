@@ -19,6 +19,7 @@ from fleetledger import (
     paths,
     prompts,
     schemas,
+    signinflows,
     signinreg,
     signins,
     status,
@@ -743,9 +744,18 @@ def cmd_login(args, app) -> int:
         raise FleetError("Give Ship names or --tag, not both.")
     if not args.tag and not names:
         raise FleetError("Which Ship? Give its name, or --tag TAG.")
-    chosen = providers.resolve(service)
     inv = app.store_factory().load()
+    flows = signinflows.Flows.load(app.repo_factory, inv)
+    chosen = flows.resolve(service)
     ships = inv.select(names, args.tag)
+    if not args.tag:  # a named Ship its toolkit's only_tags leave out: before any sign-in
+        for ship in ships:
+            for provider in chosen:
+                why = flows.why_not(provider, inv, ship)
+                if why is not None:
+                    raise FleetError(f"{ship.name} cannot sign in to {provider.label}: {why}.",
+                                     hint="A toolkit goes only to Ships with one of its "
+                                     "only_tags (ships.toml [toolkit.<id>]).")
     if args.scopes is not None:
         if not any(p.takes_scopes for p in chosen):
             raise FleetError("--scopes is for the GitHub sign-in: ship-fleet login SHIP github "
@@ -764,6 +774,8 @@ def cmd_login(args, app) -> int:
     failures = 0
     for ship in ships:
         for provider in chosen:
+            if flows.why_not(provider, inv, ship) is not None:
+                continue  # by tag: a Ship that may not have the toolkit
             if not signins.provider_on(ship, provider.id):
                 if service != "all" and not args.tag:
                     choice = signins.choice_of_provider(provider.id)
@@ -1010,7 +1022,7 @@ def set_owner(app, store, name: str, say) -> bool:
 def cmd_logout(args, app) -> int:
     inv = app.store_factory().load()
     ship = inv.ship(args.name)
-    chosen = providers.resolve(args.service)
+    chosen = signinflows.Flows.load(app.repo_factory, inv).resolve(args.service)
     labels = ", ".join(p.label for p in chosen)
     prompts.go_on(app, f"Signing {ship.name} out of {labels} deletes its credentials there, "
                   "and what uses them stops working until it signs in again.",

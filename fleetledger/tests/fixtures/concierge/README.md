@@ -16,3 +16,5 @@ hosts (`docs/hygiene.md`).
   success line (`claude-quiet.txt`), a slow verdict (`claude-slow-verdict.txt`), a rejected code (`claude-bad-code.txt`), an
   expired device code (`github-expired.txt`) and changed wording
   (`changed-wording.txt`).
+- `exampledocs.txt`: a device-code session for the example toolkit's sign-in
+  (`../toolkits/examplekit/signins/exampledocs.toml`), made up.

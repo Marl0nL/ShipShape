@@ -90,6 +90,9 @@ FLOW_ID_RE = re.compile(r"^[0-9]{1,9}-[0-9a-f]{8}$")
 BATCH_RE = re.compile(r"^[0-9a-f]{12}$")
 # Concierge providers (and "all") and status auth keys, from the sign-in registry.
 SERVICES = (*signinreg.registry().provider_ids, "all")
+# A flow id as forms send it (contracts/signin.schema.json): FleetLedger's own or a
+# loaded toolkit's, which ship-fleet login and the concierge resolve (signinflows.py).
+SERVICE_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 AUTH_ORDER = signinreg.registry().service_keys
 LOG_LINES = ("100", "300", "1000", "3000")  # the Logs tab's "last N lines" choices
 TABS = ("overview", "access", "settings", "inbox", "snapshots", "logs", "network")
@@ -797,7 +800,7 @@ async def ship_logout(request: Request) -> Response:
     ui, name, fields, session = await ship_form(request)
     service = one(fields, "service")
     done = _signin_back(fields) if one(fields, "from") == "signin" else back(f"/ships/{name}")
-    if service not in SERVICES or one(fields, "confirm") != "yes":
+    if not SERVICE_RE.match(service) or one(fields, "confirm") != "yes":
         ui.flash(session, "bad", "Choose a service and tick the box to confirm.")
         return done
     outcome = await run_in_threadpool(actions.logout, ui.app, name, service)
@@ -1149,13 +1152,26 @@ def _signin_filters_known(ui: UI, params: Any) -> dict[str, str]:
     return filters
 
 
+def _signin_services(ui: UI) -> tuple[str, ...]:
+    """The flows the Sign-ins page offers: FleetLedger's own, every loaded toolkit's,
+    and "all"."""
+    from fleetledger import signinflows
+
+    try:
+        inv = ui.app.store_factory().load()
+        return (*signinflows.Flows.load(ui.app.repo_factory, inv).ids, "all")
+    except FleetError:  # not set up, or no checkout to read the toolkits with
+        return SERVICES
+
+
 async def signin_page(request: Request) -> Response:
     ui = ui_of(request)
     ui.fleet.touch()
     batch = request.query_params.get("batch")
     batch = batch if batch and BATCH_RE.match(batch) else None
     snap = ui.fleet.snapshot
-    common = {"tags": snap.tags(), "ships": [v.ship.name for v in snap.views]}
+    common = {"tags": snap.tags(), "ships": [v.ship.name for v in snap.views],
+              "SERVICES": await run_in_threadpool(_signin_services, ui)}
     if batch:  # the sign-ins just started together: only their cards
         return render(request, "signin.html", flows=ui.concierge.batch(batch), batch=batch,
                       filters={}, **common)
@@ -1185,7 +1201,7 @@ async def signin_start(request: Request) -> Response:
     def failed() -> RedirectResponse:
         return _signin_back(fields) if on_list else back("/signin")
 
-    if service not in SERVICES:
+    if not SERVICE_RE.match(service):
         ui.flash(session, "bad", "Choose a service.")
         return failed()
     if any(not NAME_RE.match(n) for n in names) or (tag and not TAG_RE.match(tag)):

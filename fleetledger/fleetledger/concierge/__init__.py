@@ -220,7 +220,8 @@ def with_chosen_scopes(ssh: SSH, inventory: Inventory, ship: Ship,
     return provider, []
 
 
-# Providers `ship-ctl notify-signin` knows (contracts/ship-ctl.md): every registered flow.
+# Providers `ship-ctl notify-signin` knows (contracts/ship-ctl.md): every registered flow,
+# and a toolkit's (the Ship's sign-ins include the toolkits it has).
 NOTIFY_SERVICES = signinreg.registry().provider_ids
 
 
@@ -231,7 +232,7 @@ def notify_core_agents(ssh: SSH, ship: Ship, provider: Provider) -> list[str]:
     the service name crosses the wire: the Ship reads the account itself. A
     failure here never fails the sign-in; it comes back as a note.
     """
-    if provider.id not in NOTIFY_SERVICES:
+    if provider.id not in NOTIFY_SERVICES and provider.toolkit is None:
         return []
     try:
         done = ShipCtl(ssh, ship).call("notify-signin", provider.id, timeout=90)
